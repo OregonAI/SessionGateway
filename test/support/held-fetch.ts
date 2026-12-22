@@ -8,6 +8,8 @@ export type HeldFetch = {
    * other requests go on to the fake OLIS, or, given an error, fails them all with it. A later lookup is not held.
    */
   holdNextLookup(): { reached: Promise<void>; release: (failure?: Error) => void };
+  /** Lets the lookups made from now on go straight to the fake OLIS, while what is already waiting still waits. */
+  stopHolding(): void;
 };
 
 export function createHeldFetch(): HeldFetch {
@@ -21,6 +23,9 @@ export function createHeldFetch(): HeldFetch {
         if (failure !== undefined) throw failure;
       }
       return fetch(input, init);
+    },
+    stopHolding() {
+      gate = undefined;
     },
     holdNextLookup() {
       const reached = Promise.withResolvers<void>();

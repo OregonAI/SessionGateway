@@ -5,6 +5,7 @@
 // second one. Every row and value a case adds or changes is MADE UP.
 import { afterEach, describe, expect, it } from "vitest";
 import { createHeldFetch, type HeldFetch } from "../support/held-fetch.ts";
+import { liveStatusOf } from "../support/live-status.ts";
 import { callTool, connectClient, type ToolOutcome } from "../support/mcp-clients.ts";
 import { memberSponsorRow } from "../support/sponsors.ts";
 import { systemTemplate, type System } from "../support/system.ts";
@@ -76,5 +77,58 @@ describe("a Pull that commits while the live lookup waits", () => {
     const after = indexPartOf(await getMeasure(system));
     expect(after["sponsors"]).toHaveLength(1);
     expect(after["as_of"]).toBe("2025-04-11T10:00:00-07:00");
+  });
+
+  it("leaves no read transaction open: a call made while the first one waits sees what the pull brought", async () => {
+    const { system, held } = await heldSystem();
+    let meanwhile: Record<string, unknown> = {};
+
+    await getMeasureWhile(system, held, async () => {
+      await pullASponsor(system);
+      // Only the first lookup is held, so this call answers, on the same server, while that one still waits.
+      held.stopHolding();
+      meanwhile = indexPartOf(await getMeasure(system));
+    });
+
+    expect(meanwhile["sponsors"]).toHaveLength(1);
+    expect(meanwhile["as_of"]).toBe("2025-04-11T10:00:00-07:00");
+  });
+
+  it("changes nothing when the lookup then fails: the cache answers from before the pull", async () => {
+    const { system, held } = await heldSystem();
+    const before = indexPartOf(await getMeasure(system));
+    const lookup = held.holdNextLookup();
+    const call = getMeasure(system);
+    await lookup.reached;
+    await pullASponsor(system);
+
+    lookup.release(new Error("MADE UP: the connection broke"));
+    const during = await call;
+
+    expect(indexPartOf(during)).toEqual(before);
+    expect(liveStatusOf(during)).toMatchObject({
+      source: "cache",
+      lookup_failed: true,
+      as_of: "2025-04-10T10:00:00-07:00",
+      history: { status: "unchanged" },
+      floor_votes: { status: "unchanged" },
+    });
+  });
+
+  it("names the voters of the live block as the Index named them before the pull", async () => {
+    const { system, held } = await heldSystem();
+    const unchanged = { floor_votes: { status: "unchanged" }, committee_votes: { status: "unchanged" } };
+
+    const during = await getMeasureWhile(system, held, async () => {
+      system.clock.set(pulledAgainAt);
+      // MADE UP: the feed gives "Sen Bonham", who voted on SB 69, another first name.
+      system.olis.amendRows("Legislators", (row) => row["LegislatorCode"] === "Sen Bonham", { FirstName: "Madeup" });
+      await system.pullAgain();
+    });
+
+    // OLIS's rolls are the ones the Index holds, so the block says they are unchanged.
+    expect(liveStatusOf(during)).toMatchObject({ source: "olis", ...unchanged });
+    // The pull did rename the voter: the next call's Index part has the new name.
+    expect(JSON.stringify(indexPartOf(await getMeasure(system))["floor_votes"])).toContain("Madeup Bonham");
   });
 });

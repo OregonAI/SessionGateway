@@ -145,10 +145,11 @@ export type IndexReader = {
    */
   findCommitteeVotes(key: MeasureKey): CommitteeVote[];
   /**
-   * The Legislator a Legislator Code names, as the last full pull resolved it, or undefined when the code
-   * is not one the pull could resolve. The live lookup resolves the codes in OLIS's current votes this way.
+   * The Legislator each of the Session's Legislator Codes names, as the last full pull resolved it; a code the pull could
+   * not resolve is not in the map. The live lookup resolves the codes in OLIS's current votes this way, so a tool takes the
+   * map before it asks OLIS, with the rest of what it reads from the Index (ticket #201).
    */
-  findLegislatorOfCode(session: SessionKey, code: string): Legislator | undefined;
+  legislatorsByCode(session: SessionKey): ReadonlyMap<string, Legislator>;
   /**
    * The index's as-of time: the start of the latest complete full pull or of a later increment (ADR-0039), or undefined
    * until a full pull has completed.
@@ -343,7 +344,7 @@ const committeeVoteRow = z.object({
   legislator_name: z.string().nullable(),
   vote: z.string(),
 });
-const legislatorOfCodeRow = z.object({ legislator_id: z.string(), legislator_name: z.string() });
+const legislatorOfCodeRow = z.object({ code: z.string(), legislator_id: z.string(), legislator_name: z.string() });
 const sponsorRow = z.object({
   sponsor_id: z.number(),
   print_order: z.number(),
@@ -582,11 +583,11 @@ export function openIndexReader(path: string, clock: Clock): IndexReader {
      WHERE committee_vote.session_key = ? AND committee_vote.prefix = ? AND committee_vote.number = ?
      ORDER BY committee_vote.meeting_date, committee_vote.report_id, committee_vote.vote_id`,
   );
-  const selectLegislatorOfCode = database.prepare(
-    `SELECT legislator.id AS legislator_id, legislator.name AS legislator_name
+  const selectLegislatorsByCode = database.prepare(
+    `SELECT legislator_code.code, legislator.id AS legislator_id, legislator.name AS legislator_name
      FROM legislator_code JOIN legislator
        ON legislator.session_key = legislator_code.session_key AND legislator.id = legislator_code.legislator_id
-     WHERE legislator_code.session_key = ? AND legislator_code.code = ?`,
+     WHERE legislator_code.session_key = ?`,
   );
   const fullPullOf = (session: SessionKey): Timestamp | undefined => readFullPullAsOf(database, session);
   const incrementOf = (session: SessionKey): Timestamp | undefined => readIncrementAsOf(database, session);
@@ -1594,11 +1595,13 @@ export function openIndexReader(path: string, clock: Clock): IndexReader {
         })),
       );
     },
-    findLegislatorOfCode(session, code) {
-      const row = selectLegislatorOfCode.get(session, code);
-      if (row === undefined) return undefined;
-      const stored = legislatorOfCodeRow.parse(row);
-      return { id: stored.legislator_id as LegislatorId, name: stored.legislator_name };
+    legislatorsByCode(session) {
+      return new Map(
+        selectLegislatorsByCode.all(session).map((row) => {
+          const stored = legislatorOfCodeRow.parse(row);
+          return [stored.code, { id: stored.legislator_id as LegislatorId, name: stored.legislator_name }];
+        }),
+      );
     },
     asOf(session) {
       return readAsOf(database, session);

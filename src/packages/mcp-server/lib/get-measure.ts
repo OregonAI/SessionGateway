@@ -396,6 +396,8 @@ function historyShown(action: HistoryAction): z.infer<typeof historyActionOutput
 /** Everything get_measure takes from the Index: its answer but for the live block, and what that block is said against. */
 type IndexPart = {
   measure: MeasureKey;
+  /** Who each Legislator Code names, for the codes OLIS answers with. */
+  legislators: ReturnType<IndexReader["legislatorsByCode"]>;
   answer: Omit<GetMeasureOutput, "live_status">;
   top: Parameters<typeof liveStatusOf>[1];
 };
@@ -422,6 +424,7 @@ function readIndexPart(
   });
   return {
     measure,
+    legislators: reader.legislatorsByCode(session),
     top: { location: measure.location, history, floorVotes, committeeVotes, asOf },
     answer: {
       id: measureIdOf(measure),
@@ -499,7 +502,7 @@ export async function getMeasure(
   const index = reader.inOneSnapshot(() => readIndexPart(reader, session, input.measure, asOf, now));
   if (index === undefined) return { kind: "fault", fault: { kind: "unknown", reference: input.measure, session } };
   // The Measure is in the index, so OLIS is asked about it; a reference the index does not know never reaches OLIS.
-  const live = await liveStatus.lookup(index.measure);
+  const live = await liveStatus.lookup(index.measure, index.legislators);
   return { kind: "answer", answer: { ...index.answer, live_status: liveStatusOf(live, index.top) } };
 }
 

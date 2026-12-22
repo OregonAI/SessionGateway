@@ -6,7 +6,6 @@ import {
   type HistoryAction,
   type MeasureKey,
   type MeasureLocation,
-  type SessionKey,
 } from "#/packages/domain/index.ts";
 import type { Legislator } from "#/packages/domain/legislators.ts";
 import { compareAgendaItems, type AgendaItem } from "#/packages/domain/schedule.ts";
@@ -40,13 +39,15 @@ export type LiveLookup =
 export type LiveLookupFailure = { measure: MeasureKey; error: Error };
 
 export type LiveStatusReader = {
-  lookup(key: MeasureKey): Promise<LiveLookup>;
+  /**
+   * Reads the Measure from OLIS. `legislators` says who each Legislator Code names, as the caller read it from the index
+   * before the call, so that the lookup reads nothing from the index while it waits (ticket #201).
+   */
+  lookup(key: MeasureKey, legislators: ReadonlyMap<string, Legislator>): Promise<LiveLookup>;
 };
 
 export type LiveStatusDeps = {
   olis: OlisClient;
-  /** Says who a Legislator Code names, as the index's last full pull resolved it. */
-  legislatorOfCode: (session: SessionKey, code: string) => Legislator | undefined;
   clock: Clock;
   /** How long a lookup may take, all its requests together. */
   timeoutMs: number;
@@ -67,7 +68,7 @@ function reasonOf(error: unknown, timedOut: boolean, timeoutMs: number): string 
 
 export function createLiveStatusReader(deps: LiveStatusDeps): LiveStatusReader {
   return {
-    async lookup(key) {
+    async lookup(key, legislators) {
       const readAt = deps.clock.now();
       const timeout = AbortSignal.timeout(deps.timeoutMs);
       const signal = AbortSignal.any([deps.signal, timeout]);
@@ -89,12 +90,7 @@ export function createLiveStatusReader(deps: LiveStatusDeps): LiveStatusReader {
       if (read.measure === undefined) {
         return failed(new Error(`OLIS lists no Measure ${key.prefix} ${key.number} in ${key.session}`));
       }
-      // A roll names each Legislator Code once, and a Measure's rolls repeat the same few dozen, so each is looked up once.
-      const legislators = new Map<string, Legislator | null>();
-      const legislatorOf = (code: string): Legislator | null => {
-        if (!legislators.has(code)) legislators.set(code, deps.legislatorOfCode(key.session, code) ?? null);
-        return legislators.get(code) ?? null;
-      };
+      const legislatorOf = (code: string): Legislator | null => legislators.get(code) ?? null;
       return {
         kind: "answered",
         asOf: formatPacific(readAt),
