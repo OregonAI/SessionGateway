@@ -3,7 +3,10 @@
 // runs a real full pull that commits while the call waits, and then lets the lookup go. Each case has a system of its
 // own, a copy of the run's template for this clock (test/CLAUDE.md, "Templates"): the pull that is the subject is the
 // second one. Every row and value a case adds or changes is MADE UP.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { openIndexWriter, type FullPullRecord } from "#/packages/database/writer.ts";
+import type { SessionKey } from "#/packages/domain/index.ts";
+import type { Timestamp } from "#/packages/time/pacific.ts";
 import { createHeldFetch, type HeldFetch } from "../support/held-fetch.ts";
 import { liveStatusOf } from "../support/live-status.ts";
 import { callTool, connectClient, type ToolOutcome } from "../support/mcp-clients.ts";
@@ -130,5 +133,55 @@ describe("a Pull that commits while the live lookup waits", () => {
     expect(liveStatusOf(during)).toMatchObject({ source: "olis", ...unchanged });
     // The pull did rename the voter: the next call's Index part has the new name.
     expect(JSON.stringify(indexPartOf(await getMeasure(system))["floor_votes"])).toContain("Madeup Bonham");
+  });
+});
+
+/** MADE UP: what an increment that found nothing records. It moves the Index's As of and nothing else. */
+const nothingFound: FullPullRecord = {
+  Measures: [],
+  Legislators: [],
+  MeasureSponsors: [],
+  MeasureHistoryActions: [],
+  MeasureVotes: [],
+  CommitteeVotes: [],
+  Committees: [],
+  CommitteeMeetings: [],
+  CommitteeAgendaItems: [],
+  MeasureDocuments: [],
+  MeasureAnalysisDocuments: [],
+  CommitteeMeetingDocuments: [],
+  CommitteeProposedAmendments: [],
+  CommitteePublicTestimonies: [],
+  CommitteeMembers: [],
+  ConveneTimes: [],
+  LegislativeSessions: undefined,
+  FloorLetters: [],
+  legislators: [],
+  legislatorCodes: [],
+};
+
+describe("a Pull that commits between the call's read of the As of and the tool's reads", () => {
+  it("is seen by the As of as it is by the rest of the answer", async () => {
+    const { system } = await heldSystem();
+    const connected = await connectClient("2026-07-28", system.handler);
+    // The moment is reached through the rate limit, which asks the clock after the envelope has read the As of and
+    // before the tool reads anything. There the worker's writer records an increment, as another process would.
+    const now = system.clock.now.bind(system.clock);
+    let committed = false;
+    vi.spyOn(system.clock, "now").mockImplementation(() => {
+      if (!committed && new Error().stack?.includes("rate-limit") === true) {
+        committed = true;
+        const writer = openIndexWriter(system.database.path);
+        writer.recordIncrement("2025R1" as SessionKey, "2025-04-10T11:00:00-07:00" as Timestamp, nothingFound);
+        writer.close();
+      }
+      return now();
+    });
+
+    const outcome = await callTool(connected, "get_measure", { measure: "SB 69" });
+    await connected.close();
+
+    expect(committed).toBe(true);
+    expect(indexPartOf(outcome)["as_of"]).toBe("2025-04-10T11:00:00-07:00");
   });
 });

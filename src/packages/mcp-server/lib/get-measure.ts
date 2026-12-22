@@ -396,6 +396,8 @@ function historyShown(action: HistoryAction): z.infer<typeof historyActionOutput
 /** Everything get_measure takes from the Index: its answer but for the live block, and what that block is said against. */
 type IndexPart = {
   measure: MeasureKey;
+  /** The As of of the state the rest was read from. */
+  asOf: Timestamp;
   /** Who each Legislator Code names, for the codes OLIS answers with. */
   legislators: ReturnType<IndexReader["legislatorsByCode"]>;
   answer: Omit<GetMeasureOutput, "live_status">;
@@ -407,9 +409,12 @@ function readIndexPart(
   reader: IndexReader,
   session: SessionKey,
   reference: string,
-  asOf: Timestamp,
+  asOfOfCall: Timestamp,
   now: Date,
 ): IndexPart | undefined {
+  // Read again here, in the snapshot: a Pull may have committed since the envelope read it. An Index that had an As of
+  // keeps one, so the fallback is for the type alone.
+  const asOf = reader.asOf(session) ?? asOfOfCall;
   const key = parseMeasureReference(reference, session);
   const measure = key === undefined ? undefined : reader.findMeasure(key);
   if (measure === undefined) return undefined;
@@ -424,6 +429,7 @@ function readIndexPart(
   });
   return {
     measure,
+    asOf,
     legislators: reader.legislatorsByCode(session),
     top: { location: measure.location, history, floorVotes, committeeVotes, asOf },
     answer: {
@@ -487,9 +493,10 @@ function readIndexPart(
 }
 
 /**
- * `asOf` is the index's As of that the envelope read for the call, which dates the live block when the lookup fails. The
- * Index part is read in one snapshot before OLIS is asked (ADR-0049, ticket #201): no transaction is open while the call
- * waits, and a Pull that commits then changes nothing in the answer.
+ * `asOf` is the index's As of that the envelope read for the call; the answer carries the one of its own snapshot, which
+ * also dates the live block when the lookup fails. The Index
+ * part is read in one snapshot before OLIS is asked (ADR-0049, ticket #201): no transaction is open while the call waits,
+ * and a Pull that commits then changes nothing in the answer.
  */
 export async function getMeasure(
   reader: IndexReader,
@@ -503,7 +510,7 @@ export async function getMeasure(
   if (index === undefined) return { kind: "fault", fault: { kind: "unknown", reference: input.measure, session } };
   // The Measure is in the index, so OLIS is asked about it; a reference the index does not know never reaches OLIS.
   const live = await liveStatus.lookup(index.measure, index.legislators);
-  return { kind: "answer", answer: { ...index.answer, live_status: liveStatusOf(live, index.top) } };
+  return { kind: "answer", answer: { ...index.answer, live_status: liveStatusOf(live, index.top) }, asOf: index.asOf };
 }
 
 /** What an agent is told when a call to get_measure is a fault. */

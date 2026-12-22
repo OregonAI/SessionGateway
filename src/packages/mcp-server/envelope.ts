@@ -1,6 +1,6 @@
 // The tool result envelope (ticket #98): what every tool result carries and every tool call goes through, so that a
 // tool is only its own answer. The envelope reads the Index's As of once for each call, and puts it and the notice
-// beside the tool's answer.
+// beside the tool's answer; an answer that read the As of in a snapshot of its own carries that one (lib/outcome.ts).
 import type { CallToolResult, McpServer, RegisteredTool, StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ServerConfig } from "#/packages/config/index.ts";
@@ -145,34 +145,41 @@ export function createEnvelope(deps: EnvelopeDeps): Envelope {
     windowSeconds: deps.config.rateWindowSeconds,
     clock: deps.clock,
   });
-  /** The result of one call, before the staleness block (the warning, or the static-copy note). */
+  /**
+   * The result of one call, before the staleness block (the warning, or the static-copy note), and the As of it carries,
+   * which the block is then about.
+   */
   async function resultOf<Input extends z.ZodObject, Output extends z.ZodObject, Fault>(
     tool: Tool<Input, Output, Fault>,
     input: z.infer<Input>,
     asOf: Timestamp | undefined,
-  ): Promise<CallToolResult> {
+  ): Promise<{ result: CallToolResult; asOf: Timestamp | undefined }> {
     const turn = limiter.take();
     if (!turn.allowed) {
-      return errorResult(
-        rateLimitMessage(deps.config.rateLimit, deps.config.rateWindowSeconds, turn.retryAfterSeconds),
-      );
+      const refusal = rateLimitMessage(deps.config.rateLimit, deps.config.rateWindowSeconds, turn.retryAfterSeconds);
+      return { result: errorResult(refusal), asOf };
     }
-    if (asOf === undefined) return errorResult(noAsOfMessage(deps.config.session));
+    if (asOf === undefined) return { result: errorResult(noAsOfMessage(deps.config.session)), asOf };
     const outcome = await tool.run(input, asOf);
     switch (outcome.kind) {
       case "answer": {
+        const carried = outcome.asOf ?? asOf;
         const stamped = {
           ...outcome.answer,
-          as_of: asOf,
+          as_of: carried,
           notice: resultNoticeOf(
             tool.carriesSourceUrl(outcome.answer),
             tool.carriesTranscript?.(outcome.answer) === true,
           ),
         };
-        return { content: [{ type: "text", text: JSON.stringify(stamped) }], structuredContent: stamped };
+        const result: CallToolResult = {
+          content: [{ type: "text", text: JSON.stringify(stamped) }],
+          structuredContent: stamped,
+        };
+        return { result, asOf: carried };
       }
       case "fault":
-        return errorResult(tool.faultMessage(outcome.fault));
+        return { result: errorResult(tool.faultMessage(outcome.fault)), asOf };
       default:
         return outcome satisfies never;
     }
@@ -182,9 +189,9 @@ export function createEnvelope(deps: EnvelopeDeps): Envelope {
     tool: Tool<Input, Output, Fault>,
     input: z.infer<Input>,
   ): Promise<CallToolResult> {
-    // The As of is read once for the call: the answer carries it, and the staleness block is about it.
-    const asOf = deps.reader.asOf(deps.config.session);
-    const result = await resultOf(tool, input, asOf);
+    // The envelope reads the As of once for the call. The answer carries it, or the one the tool read in the snapshot the
+    // answer was made from, and the staleness block is about the one the answer carries.
+    const { result, asOf } = await resultOf(tool, input, deps.reader.asOf(deps.config.session));
     // Every result carries the staleness block, when there is one: the warning (ADR-0039), or under INGEST_WORKER=off the
     // static-copy note (ADR-0057). It is one more block of text after the tool's own, so no tool's output schema changes.
     // An Index with no As of is not old, it is empty.
