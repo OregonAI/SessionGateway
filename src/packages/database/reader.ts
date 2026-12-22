@@ -117,6 +117,13 @@ export type MeetingFilter = {
 };
 
 export type IndexReader = {
+  /**
+   * Runs `read` inside one read transaction and returns what it returns, so that every read of this reader in it is of
+   * one state of the Index: a Pull that commits between two of them is seen by all of them or by none (ADR-0049, ticket
+   * #201). A read inside another joins it, and a `read` that throws leaves no transaction open. `read` is synchronous:
+   * one that returns a promise is refused with a thrown Error, so no transaction is ever open across an await.
+   */
+  inOneSnapshot<T>(read: () => T): T;
   /** A Measure the index holds, with whether the feed lists it (ADR-0030). */
   findMeasure(key: MeasureKey): StoredMeasure | undefined;
   /** A Measure's Member sponsors in print order. */
@@ -595,18 +602,25 @@ export function openIndexReader(path: string, clock: Clock): IndexReader {
   // Listing it asks of it, and no query here joins the listing state.
   const listings = openListingReader(database);
   /**
-   * Runs a read that asks the Listing of several rows inside one read transaction, so that a list is made from one
-   * snapshot: a complete Full pull that commits while the list is made is seen by all of its rows or by none, and the
-   * list does not mix Listings from before and after it. A read inside another joins it. The COMMIT is in a `finally`, so a
-   * read that throws leaves no transaction open on the connection.
+   * Runs a read that takes several reads of the Index inside one read transaction, so that they are made from one
+   * snapshot: a Pull that commits in between is seen by all of them or by none. A list that asks the Listing of several
+   * rows is one such read, and so is a tool's whole answer (`IndexReader.inOneSnapshot`). A read inside another joins it.
+   * The COMMIT is in a `finally`, so a read that throws leaves no transaction open on the connection. A read that returns
+   * a promise is refused: its transaction would have to stay open across an await, or would close before its reads ran.
    */
   function inOneSnapshot<T>(read: () => T): T {
-    if (database.isTransaction) return read();
-    database.exec("BEGIN");
+    const joins = database.isTransaction;
+    if (!joins) database.exec("BEGIN");
     try {
-      return read();
+      const result = read();
+      if (result instanceof Promise) {
+        // The refusal is the answer, so what the refused read comes to is nobody's to handle.
+        result.catch(() => {});
+        throw new Error("inOneSnapshot takes a synchronous read: no transaction may stay open across an await");
+      }
+      return result;
     } finally {
-      database.exec("COMMIT");
+      if (!joins) database.exec("COMMIT");
     }
   }
   const selectPostings = database.prepare(
@@ -1090,6 +1104,7 @@ export function openIndexReader(path: string, clock: Clock): IndexReader {
     }));
   }
   return {
+    inOneSnapshot,
     analysisDocuments(key) {
       return inOneSnapshot(() => {
         return selectAnalyses.all(measureIdOf(key)).map((row) => {
