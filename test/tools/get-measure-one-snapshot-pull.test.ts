@@ -44,8 +44,7 @@ async function getMeasure(system: System): Promise<ToolOutcome> {
 /** The Index's part of an answer: everything but the block read from OLIS. */
 function indexPartOf(outcome: ToolOutcome): Record<string, unknown> {
   expect(outcome.isError).toBe(false);
-  const { live_status: _live, ...rest } = outcome.structured ?? {};
-  return rest;
+  return Object.fromEntries(Object.entries(outcome.structured ?? {}).filter(([name]) => name !== "live_status"));
 }
 
 /** Calls get_measure, and runs `during` while the call waits for OLIS. */

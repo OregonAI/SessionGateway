@@ -7,7 +7,7 @@ export type HeldFetch = {
    * From now on the next lookup waits. `reached` resolves when its first request is made; `release` lets it and its
    * other requests go on to the fake OLIS, or, given an error, fails them all with it. A later lookup is not held.
    */
-  holdNextLookup(): { reached: Promise<void>; release: (failure?: Error) => void };
+  holdNextLookup(): { reached: Promise<undefined>; release: (failure?: Error) => void };
   /** Lets the lookups made from now on go straight to the fake OLIS, while what is already waiting still waits. */
   stopHolding(): void;
 };
@@ -28,9 +28,14 @@ export function createHeldFetch(): HeldFetch {
       gate = undefined;
     },
     holdNextLookup() {
-      const reached = Promise.withResolvers<void>();
+      const reached = Promise.withResolvers<undefined>();
       const open = Promise.withResolvers<Error | undefined>();
-      gate = { open: open.promise, arrived: () => reached.resolve() };
+      gate = {
+        open: open.promise,
+        arrived: () => {
+          reached.resolve(undefined);
+        },
+      };
       return {
         reached: reached.promise,
         release: (failure) => {
