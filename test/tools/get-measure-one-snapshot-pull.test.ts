@@ -1,12 +1,14 @@
 // Seam 1 (test/CLAUDE.md): get_measure's answer is made from one state of the Index, although it waits for OLIS in the
-// middle of the call (ticket #201; ADR-0049). Each case holds the server's live lookup (test/support/held-fetch.ts),
-// runs a real full pull that commits while the call waits, and then lets the lookup go. Each case has a system of its
+// middle of the call (ticket #201; ADR-0049). The first four cases hold the server's live lookup (test/support/held-fetch.ts),
+// run a real full pull that commits while the call waits, and then let the lookup go. Each case has a system of its
 // own, a copy of the run's template for this clock (test/CLAUDE.md, "Templates"): the pull that is the subject is the
-// second one. Every row and value a case adds or changes is MADE UP.
-import { afterEach, describe, expect, it, vi } from "vitest";
+// second one. The last two cases commit earlier in the call, without a pull: one before the tool reads anything, and one
+// between two of its reads (test/support/commit-between-reads.ts). Every row and value a case adds or changes is MADE UP.
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { openIndexWriter, type FullPullRecord } from "#/packages/database/writer.ts";
 import type { SessionKey } from "#/packages/domain/index.ts";
 import type { Timestamp } from "#/packages/time/pacific.ts";
+import { createCommitBetweenReads } from "../support/commit-between-reads.ts";
 import { createHeldFetch, type HeldFetch } from "../support/held-fetch.ts";
 import { liveStatusOf } from "../support/live-status.ts";
 import { callTool, connectClient, type ToolOutcome } from "../support/mcp-clients.ts";
@@ -182,5 +184,25 @@ describe("a Pull that commits between the call's read of the As of and the tool'
 
     expect(committed).toBe(true);
     expect(indexPartOf(outcome)["as_of"]).toBe("2025-04-10T11:00:00-07:00");
+  });
+});
+
+describe("a commit between two of the call's reads of the Index", () => {
+  it("is seen by none of them: the answer is the one from before it", async () => {
+    const commit = createCommitBetweenReads();
+    onTestFinished(() => {
+      commit.restore();
+    });
+    const { system } = await heldSystem();
+    const before = indexPartOf(await getMeasure(system));
+    commit.dropCommitteeVotesAfterTheHistoryRead(system.database.path);
+
+    const during = indexPartOf(await getMeasure(system));
+
+    expect(commit.committed()).toBe(true);
+    expect(during).toEqual(before);
+    // The change did commit, and get_measure reads what it changed: the next call shows it.
+    expect(before["committee_votes"]).toHaveLength(1);
+    expect(indexPartOf(await getMeasure(system))["committee_votes"]).toEqual([]);
   });
 });

@@ -29,12 +29,12 @@ The reader asks for each row's Listing with a small indexed query where it used 
 
 **Local measurement, 2026-11-02**, by the reviewer of ticket #97, one run each, with the real readers from `main` and from this branch, on a synthetic database of about 305,000 feed rows (a 2025R1 pull holds about 282,000 rows by the count in `docs/research/olis-odata.md` section 7, and ADR-0030 listed 330,000 in one transaction), machine load about 3.5:
 
-| Query | `main` | this branch |
-|---|---|---|
-| `findTestimony`, 32 rows | 300 ms | 0.9 ms |
-| `findTestimony`, 5,000 rows | 315 ms | 116 ms |
-| `findAgencyLinks`, 3,000 links | 357 ms | 140 ms |
-| `measuresWithAgencyLink` | 338 ms | 131 ms |
+| Query                          | `main` | this branch |
+| ------------------------------ | ------ | ----------- |
+| `findTestimony`, 32 rows       | 300 ms | 0.9 ms      |
+| `findTestimony`, 5,000 rows    | 315 ms | 116 ms      |
+| `findAgencyLinks`, 3,000 links | 357 ms | 140 ms      |
+| `measuresWithAgencyLink`       | 338 ms | 131 ms      |
 
 The reason is `main`'s `LEFT JOIN feed_row_state`: SQLite materializes the whole view and builds an automatic index over it for every list query (`EXPLAIN` shows `MATERIALIZE feed_row_state`), whatever the size of the list. The same reviewer measured a set-based join straight on `feed_row` at about 18 ms for 5,000 rows, so a batched `ofDocuments(ids)` is where to go if lists of that size ever matter. One run each on a loaded machine shows the order of the difference and nothing finer.
 
@@ -52,5 +52,4 @@ The view `feed_row_state` has been read by nothing since this ADR, and is still 
 - **The As of is the snapshot's.** The envelope reads the As of before the call, and a Pull can commit between that read and the snapshot. A tool that takes its answer from a snapshot reads the As of in it and returns it, and the result and the staleness block carry that one.
 - **Not covered.** The staleness block reads the last full pull's time and the Session's meeting days after the tool has answered, so after a Pull during the wait it speaks of the answer's As of with the newer of these. The other tools are as they were.
 
-The seam-4 cases are in `database/tests/one-snapshot.test.ts` and the seam-1 cases in `test/tools/get-measure-one-snapshot-pull.test.ts`. No case commits a Pull between two of `get_measure`'s own reads, which nothing outside the server can do: that rests on the seam-4 rule and on the reads being inside one call of `inOneSnapshot`.
-
+The seam-4 cases are in `database/tests/one-snapshot.test.ts` and the seam-1 cases in `test/tools/get-measure-one-snapshot-pull.test.ts`. One of the seam-1 cases commits from a second connection between two of `get_measure`'s own reads (`test/support/commit-between-reads.ts`), and fails when the reads are not inside one call of `inOneSnapshot`.
