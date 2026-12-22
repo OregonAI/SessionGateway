@@ -24,7 +24,7 @@ export function createCommitBetweenReads(): CommitBetweenReads {
   let armed: string | undefined;
   let committed = false;
   const spy = vi.spyOn(StatementSync.prototype, "all").mockImplementation(function (this: StatementSync, ...args) {
-    const rows = Reflect.apply<StatementSync, unknown[], ReturnType<typeof all>>(all, this, args);
+    const rows: ReturnType<typeof all> = Reflect.apply(all, this, args);
     if (armed !== undefined && this.sourceSQL.includes("FROM history_action")) {
       const database = new DatabaseSync(armed, { timeout: 5000 });
       armed = undefined;
