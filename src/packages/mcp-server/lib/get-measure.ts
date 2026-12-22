@@ -494,9 +494,9 @@ function readIndexPart(
 
 /**
  * `asOf` is the index's As of that the envelope read for the call; the answer carries the one of its own snapshot, which
- * also dates the live block when the lookup fails. The Index
- * part is read in one snapshot before OLIS is asked (ADR-0049, ticket #201): no transaction is open while the call waits,
- * and a Pull that commits then changes nothing in the answer.
+ * also dates the live block when the lookup fails. The Index part is read in one snapshot before OLIS is asked
+ * (ADR-0049, ticket #201): no transaction is open while the call waits, and a Pull that commits then changes nothing in
+ * the answer.
  */
 export async function getMeasure(
   reader: IndexReader,

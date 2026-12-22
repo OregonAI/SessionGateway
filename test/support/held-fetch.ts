@@ -4,8 +4,9 @@
 export type HeldFetch = {
   fetch: typeof fetch;
   /**
-   * From now on the next lookup waits. `reached` resolves when its first request is made; `release` lets it and its
-   * other requests go on to the fake OLIS, or, given an error, fails them all with it. A later lookup is not held.
+   * From now on lookups wait. `reached` resolves when its first request is made; `release` lets it and its
+   * other requests go on to the fake OLIS, or, given an error, fails them all with it. Every lookup made before
+   * `release` or `stopHolding` waits too; one made after either is not held.
    */
   holdNextLookup(): { reached: Promise<undefined>; release: (failure?: Error) => void };
   /** Lets the lookups made from now on go straight to the fake OLIS, while what is already waiting still waits. */
