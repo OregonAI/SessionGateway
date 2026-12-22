@@ -1,0 +1,38 @@
+// A `fetch` for the server that a test can hold (ticket #201): what get_measure's live lookup sends waits until the
+// test lets it go, so the test can do something, such as run a pull, while the call waits for OLIS.
+
+export type HeldFetch = {
+  fetch: typeof fetch;
+  /**
+   * From now on the next lookup waits. `reached` resolves when its first request is made; `release` lets it and its
+   * other requests go on to the fake OLIS, or, given an error, fails them all with it. A later lookup is not held.
+   */
+  holdNextLookup(): { reached: Promise<void>; release: (failure?: Error) => void };
+};
+
+export function createHeldFetch(): HeldFetch {
+  let gate: { open: Promise<Error | undefined>; arrived: () => void } | undefined;
+  return {
+    fetch: async (input, init) => {
+      const held = gate;
+      if (held !== undefined) {
+        held.arrived();
+        const failure = await held.open;
+        if (failure !== undefined) throw failure;
+      }
+      return fetch(input, init);
+    },
+    holdNextLookup() {
+      const reached = Promise.withResolvers<void>();
+      const open = Promise.withResolvers<Error | undefined>();
+      gate = { open: open.promise, arrived: () => reached.resolve() };
+      return {
+        reached: reached.promise,
+        release: (failure) => {
+          gate = undefined;
+          open.resolve(failure);
+        },
+      };
+    },
+  };
+}
