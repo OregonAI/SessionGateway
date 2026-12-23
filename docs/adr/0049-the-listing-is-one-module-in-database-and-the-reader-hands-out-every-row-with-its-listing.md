@@ -1,5 +1,5 @@
 ---
-status: accepted; refines ADR-0030 and ADR-0037 (their rules stand: where the state is read, and who derives it, changes)
+status: accepted; refines ADR-0030 and ADR-0037 (their rules stand: where the state is read, and who derives it, changes); amended 2026-12-22 by ticket #201 (see "Amended": the one-snapshot rule covers one answer as well as one list)
 supersedes: ADR-0030 in part (the sentences "The tools and search read the view, and nothing else keeps a copy of "listed"" and "Search now reads `feed_row_state` for every candidate document", and the words "which `feed_row_state` says (`last_listed_pull > latest - 2`); the same view gives the as-of time of the pull that last listed it"), and ADR-0009 in part (the `database` bullet of ticket #18: the view as "the one place that says whether a row is listed", the "SQL term for a row with no entry" in `lib/listing.ts`, and the three per-kind methods)
 ---
 
@@ -29,15 +29,27 @@ The reader asks for each row's Listing with a small indexed query where it used 
 
 **Local measurement, 2026-11-02**, by the reviewer of ticket #97, one run each, with the real readers from `main` and from this branch, on a synthetic database of about 305,000 feed rows (a 2025R1 pull holds about 282,000 rows by the count in `docs/research/olis-odata.md` section 7, and ADR-0030 listed 330,000 in one transaction), machine load about 3.5:
 
-| Query | `main` | this branch |
-|---|---|---|
-| `findTestimony`, 32 rows | 300 ms | 0.9 ms |
-| `findTestimony`, 5,000 rows | 315 ms | 116 ms |
-| `findAgencyLinks`, 3,000 links | 357 ms | 140 ms |
-| `measuresWithAgencyLink` | 338 ms | 131 ms |
+| Query                          | `main` | this branch |
+| ------------------------------ | ------ | ----------- |
+| `findTestimony`, 32 rows       | 300 ms | 0.9 ms      |
+| `findTestimony`, 5,000 rows    | 315 ms | 116 ms      |
+| `findAgencyLinks`, 3,000 links | 357 ms | 140 ms      |
+| `measuresWithAgencyLink`       | 338 ms | 131 ms      |
 
 The reason is `main`'s `LEFT JOIN feed_row_state`: SQLite materializes the whole view and builds an automatic index over it for every list query (`EXPLAIN` shows `MATERIALIZE feed_row_state`), whatever the size of the list. The same reviewer measured a set-based join straight on `feed_row` at about 18 ms for 5,000 rows, so a batched `ofDocuments(ids)` is where to go if lists of that size ever matter. One run each on a loaded machine shows the order of the difference and nothing finer.
 
 Search's "no row, so listed" is said once in SQL (`listedDocumentSql`, and the join of `unlistedAmong`, which does not return a Document without a row) and once in TypeScript (`no_row` in `ListingRead`). The seam-4 tests (`database/tests/`) hold both to the same cases: `listing-search.test.ts` has a Document an Increment stored stay in search's keyword results and vectors after three complete Full pulls that never list it, and stay out of the notes of an item held and not listed, and `listing-carried.test.ts` and `listing-two-pull-rule.test.ts` ask the reader the same of the Document. The tools' output does not change (`test/tools/no-longer-listed*.test.ts` and `pre-listing-database.test.ts` pass as they were).
 
 The view `feed_row_state` has been read by nothing since this ADR, and is still created by version 1 of the schema. The first numbered upgrade step another ticket adds also runs `DROP VIEW IF EXISTS feed_row_state`; `connection.ts` says so beside the list of steps. Until then a file carries a view nothing reads.
+
+## Amended: one answer is made from one snapshot, as one list is (ticket #201, 2026-12-22)
+
+"A list is made from one snapshot" held each list on its own. `get_measure` makes one answer from many reads, with the live lookup of OLIS (ADR-0014) in the middle, so a Pull that committed between two of them gave an answer built from two states of the Index: Versions read before the wait were compared with Proposed Amendments read after it. This was found by reading the code and was not reproduced against a running worker; it cannot happen on a deployment whose worker is off.
+
+- **The rule covers one answer.** `get_measure` takes everything it reads from the Index in one snapshot, then asks OLIS. A Pull that commits between two of those reads is seen by all of them or by none, and one that commits while the lookup waits is seen by none.
+- **The reader offers the snapshot.** `IndexReader.inOneSnapshot(read)` is the `inOneSnapshot` above; the reader's own lists join the outer one. The small reader methods stay. One wide `get_measure` result was considered and declined.
+- **No transaction is open across an await.** `read` is synchronous, and one that returns a promise is refused with a thrown Error. A type does not stop it being passed, so the check is at run time. The live lookup therefore reads nothing from the Index: the Legislator each Legislator Code names, which it needs for OLIS's votes, is read in the snapshot and passed to it (`legislatorsByCode`, which replaces the one-code lookup `findLegislatorOfCode`).
+- **The As of is the snapshot's.** The envelope reads the As of before the call, and a Pull can commit between that read and the snapshot. A tool that takes its answer from a snapshot reads the As of in it and returns it, and the result and the staleness block carry that one.
+- **Not covered.** The staleness block reads the last full pull's time and the Session's meeting days after the tool has answered, so after a Pull during the wait it speaks of the answer's As of with the newer of these. The other tools are as they were.
+
+The seam-4 cases are in `database/tests/one-snapshot.test.ts` and the seam-1 cases in `test/tools/get-measure-one-snapshot-pull.test.ts`. One of the seam-1 cases commits from a second connection between two of `get_measure`'s own reads (`test/support/commit-between-reads.ts`), and fails when the reads are not inside one call of `inOneSnapshot`.

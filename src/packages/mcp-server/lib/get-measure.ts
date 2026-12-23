@@ -5,6 +5,7 @@ import {
   olisPageUrlOf,
   parseMeasureReference,
   type HistoryAction,
+  type MeasureKey,
   type MeasureLocation,
   type SessionKey,
 } from "#/packages/domain/index.ts";
@@ -392,32 +393,45 @@ function historyShown(action: HistoryAction): z.infer<typeof historyActionOutput
   return { chamber: action.chamber, date: action.date, text: action.text };
 }
 
-/** `asOf` is the index's As of that the envelope read for the call, which dates the live block when the lookup fails. */
-export async function getMeasure(
+/** Everything get_measure takes from the Index: its answer but for the live block, and what that block is said against. */
+type IndexPart = {
+  measure: MeasureKey;
+  /** The As of of the state the rest was read from. */
+  asOf: Timestamp;
+  /** Who each Legislator Code names, for the codes OLIS answers with. */
+  legislators: ReturnType<IndexReader["legislatorsByCode"]>;
+  answer: Omit<GetMeasureOutput, "live_status">;
+  top: Parameters<typeof liveStatusOf>[1];
+};
+
+/** Reads the Index part of the answer, or undefined for a Measure the Index does not hold. Run in one snapshot. */
+function readIndexPart(
   reader: IndexReader,
-  liveStatus: LiveStatusReader,
   session: SessionKey,
-  input: z.infer<typeof getMeasureInput>,
-  asOf: Timestamp,
+  reference: string,
+  asOfOfCall: Timestamp,
   now: Date,
-): Promise<GetMeasureOutcome> {
-  const key = parseMeasureReference(input.measure, session);
+): IndexPart | undefined {
+  // Read again here, in the snapshot: a Pull may have committed since the envelope read it. An Index that had an As of
+  // keeps one, so the fallback is for the type alone.
+  const asOf = reader.asOf(session) ?? asOfOfCall;
+  const key = parseMeasureReference(reference, session);
   const measure = key === undefined ? undefined : reader.findMeasure(key);
-  if (measure === undefined) return { kind: "fault", fault: { kind: "unknown", reference: input.measure, session } };
-  const versions = reader.findMeasureVersions(measure);
+  if (measure === undefined) return undefined;
   const history = reader.findHistory(measure);
   const floorVotes = reader.findFloorVotes(measure);
   const committeeVotes = reader.findCommitteeVotes(measure);
-  // The Measure is in the index, so OLIS is asked about it; a reference the index does not know never reaches OLIS.
-  const live = await liveStatus.lookup(measure);
   const statuteLinks = statuteLinksOfMeasure({
     measure,
-    versions,
+    versions: reader.findMeasureVersions(measure),
     amendments: reader.findMeasureAmendments(measure),
     table: reader.statutesAffectedTableOf(measure),
   });
   return {
-    kind: "answer",
+    measure,
+    asOf,
+    legislators: reader.legislatorsByCode(session),
+    top: { location: measure.location, history, floorVotes, committeeVotes, asOf },
     answer: {
       id: measureIdOf(measure),
       ...listingShown(measure.listing),
@@ -474,9 +488,29 @@ export async function getMeasure(
           player_link: hearing.firstTurn.playerLink,
         },
       })),
-      live_status: liveStatusOf(live, { location: measure.location, history, floorVotes, committeeVotes, asOf }),
     },
   };
+}
+
+/**
+ * `asOf` is the index's As of that the envelope read for the call; the answer carries the one of its own snapshot, which
+ * also dates the live block when the lookup fails. The Index part is read in one snapshot before OLIS is asked
+ * (ADR-0049, ticket #201): no transaction is open while the call waits, and a Pull that commits then changes nothing in
+ * the answer.
+ */
+export async function getMeasure(
+  reader: IndexReader,
+  liveStatus: LiveStatusReader,
+  session: SessionKey,
+  input: z.infer<typeof getMeasureInput>,
+  asOf: Timestamp,
+  now: Date,
+): Promise<GetMeasureOutcome> {
+  const index = reader.inOneSnapshot(() => readIndexPart(reader, session, input.measure, asOf, now));
+  if (index === undefined) return { kind: "fault", fault: { kind: "unknown", reference: input.measure, session } };
+  // The Measure is in the index, so OLIS is asked about it; a reference the index does not know never reaches OLIS.
+  const live = await liveStatus.lookup(index.measure, index.legislators);
+  return { kind: "answer", answer: { ...index.answer, live_status: liveStatusOf(live, index.top) }, asOf: index.asOf };
 }
 
 /** What an agent is told when a call to get_measure is a fault. */

@@ -117,6 +117,13 @@ export type MeetingFilter = {
 };
 
 export type IndexReader = {
+  /**
+   * Runs `read` inside one read transaction and returns what it returns, so that every read of this reader in it is of
+   * one state of the Index: a Pull that commits between two of them is seen by all of them or by none (ADR-0049, ticket
+   * #201). A read inside another joins it, and a `read` that throws leaves no transaction open. `read` is synchronous:
+   * one that returns a promise is refused with a thrown Error, so no transaction is ever open across an await.
+   */
+  inOneSnapshot<T>(read: () => T): T;
   /** A Measure the index holds, with whether the feed lists it (ADR-0030). */
   findMeasure(key: MeasureKey): StoredMeasure | undefined;
   /** A Measure's Member sponsors in print order. */
@@ -138,10 +145,11 @@ export type IndexReader = {
    */
   findCommitteeVotes(key: MeasureKey): CommitteeVote[];
   /**
-   * The Legislator a Legislator Code names, as the last full pull resolved it, or undefined when the code
-   * is not one the pull could resolve. The live lookup resolves the codes in OLIS's current votes this way.
+   * The Legislator each of the Session's Legislator Codes names, as the last full pull resolved it; a code the pull could
+   * not resolve is not in the map. The live lookup resolves the codes in OLIS's current votes this way, so a tool takes the
+   * map before it asks OLIS, with the rest of what it reads from the Index (ticket #201).
    */
-  findLegislatorOfCode(session: SessionKey, code: string): Legislator | undefined;
+  legislatorsByCode(session: SessionKey): ReadonlyMap<string, Legislator>;
   /**
    * The index's as-of time: the start of the latest complete full pull or of a later increment (ADR-0039), or undefined
    * until a full pull has completed.
@@ -336,7 +344,7 @@ const committeeVoteRow = z.object({
   legislator_name: z.string().nullable(),
   vote: z.string(),
 });
-const legislatorOfCodeRow = z.object({ legislator_id: z.string(), legislator_name: z.string() });
+const legislatorOfCodeRow = z.object({ code: z.string(), legislator_id: z.string(), legislator_name: z.string() });
 const sponsorRow = z.object({
   sponsor_id: z.number(),
   print_order: z.number(),
@@ -575,11 +583,11 @@ export function openIndexReader(path: string, clock: Clock): IndexReader {
      WHERE committee_vote.session_key = ? AND committee_vote.prefix = ? AND committee_vote.number = ?
      ORDER BY committee_vote.meeting_date, committee_vote.report_id, committee_vote.vote_id`,
   );
-  const selectLegislatorOfCode = database.prepare(
-    `SELECT legislator.id AS legislator_id, legislator.name AS legislator_name
+  const selectLegislatorsByCode = database.prepare(
+    `SELECT legislator_code.code, legislator.id AS legislator_id, legislator.name AS legislator_name
      FROM legislator_code JOIN legislator
        ON legislator.session_key = legislator_code.session_key AND legislator.id = legislator_code.legislator_id
-     WHERE legislator_code.session_key = ? AND legislator_code.code = ?`,
+     WHERE legislator_code.session_key = ?`,
   );
   const fullPullOf = (session: SessionKey): Timestamp | undefined => readFullPullAsOf(database, session);
   const incrementOf = (session: SessionKey): Timestamp | undefined => readIncrementAsOf(database, session);
@@ -595,18 +603,25 @@ export function openIndexReader(path: string, clock: Clock): IndexReader {
   // Listing it asks of it, and no query here joins the listing state.
   const listings = openListingReader(database);
   /**
-   * Runs a read that asks the Listing of several rows inside one read transaction, so that a list is made from one
-   * snapshot: a complete Full pull that commits while the list is made is seen by all of its rows or by none, and the
-   * list does not mix Listings from before and after it. A read inside another joins it. The COMMIT is in a `finally`, so a
-   * read that throws leaves no transaction open on the connection.
+   * Runs a read that takes several reads of the Index inside one read transaction, so that they are made from one
+   * snapshot: a Pull that commits in between is seen by all of them or by none. A list that asks the Listing of several
+   * rows is one such read, and so is a tool's whole answer (`IndexReader.inOneSnapshot`). A read inside another joins it.
+   * The COMMIT is in a `finally`, so a read that throws leaves no transaction open on the connection. A read that returns
+   * a promise is refused: its transaction would have to stay open across an await, or would close before its reads ran.
    */
   function inOneSnapshot<T>(read: () => T): T {
-    if (database.isTransaction) return read();
-    database.exec("BEGIN");
+    const joins = database.isTransaction;
+    if (!joins) database.exec("BEGIN");
     try {
-      return read();
+      const result = read();
+      if (result instanceof Promise) {
+        // The refusal is the answer, so what the refused read comes to is nobody's to handle.
+        result.catch(() => {});
+        throw new Error("inOneSnapshot takes a synchronous read: no transaction may stay open across an await");
+      }
+      return result;
     } finally {
-      database.exec("COMMIT");
+      if (!joins) database.exec("COMMIT");
     }
   }
   const selectPostings = database.prepare(
@@ -1090,6 +1105,7 @@ export function openIndexReader(path: string, clock: Clock): IndexReader {
     }));
   }
   return {
+    inOneSnapshot,
     analysisDocuments(key) {
       return inOneSnapshot(() => {
         return selectAnalyses.all(measureIdOf(key)).map((row) => {
@@ -1579,11 +1595,13 @@ export function openIndexReader(path: string, clock: Clock): IndexReader {
         })),
       );
     },
-    findLegislatorOfCode(session, code) {
-      const row = selectLegislatorOfCode.get(session, code);
-      if (row === undefined) return undefined;
-      const stored = legislatorOfCodeRow.parse(row);
-      return { id: stored.legislator_id as LegislatorId, name: stored.legislator_name };
+    legislatorsByCode(session) {
+      return new Map(
+        selectLegislatorsByCode.all(session).map((row) => {
+          const stored = legislatorOfCodeRow.parse(row);
+          return [stored.code, { id: stored.legislator_id as LegislatorId, name: stored.legislator_name }];
+        }),
+      );
     },
     asOf(session) {
       return readAsOf(database, session);

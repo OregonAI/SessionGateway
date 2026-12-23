@@ -97,6 +97,11 @@ export type SystemOptions = {
   embedder?: Embedder;
   /** Further environment variables for the server's configuration (MCP_PATH, MCP_PORT, ...). */
   serverEnv?: Record<string, string>;
+  /**
+   * The `fetch` the server's handler reads OLIS with (the live lookup of get_measure), as the entry script passes the
+   * global one, which is the default. A test that does something while a lookup waits wraps it (ticket #201).
+   */
+  serverFetch?: typeof fetch;
   /** The worker's rhythms (the INGEST_INCREMENTS and INGEST_FULL_PULL variables): unset, as a deployment leaves them. */
   ingest?: { increments?: string; fullPull?: string; hashSampleSize?: string };
   /**
@@ -177,7 +182,7 @@ export type SystemTemplate = {
    * Starts a system on a copy of the template's database. A case may add `serverEnv`, and give `snapshot`, the path of
    * a copy of the snapshot the template was built with that the case then changes (the database holds no path).
    */
-  start(extra?: { serverEnv?: Record<string, string>; snapshot?: string }): Promise<System>;
+  start(extra?: { serverEnv?: Record<string, string>; snapshot?: string; serverFetch?: typeof fetch }): Promise<System>;
 };
 
 /** Where the templates of one test run are kept for every file to share: made by the global setup, removed at its end. */
@@ -281,6 +286,7 @@ export function systemTemplate(options: SystemOptions): SystemTemplate {
           ...options,
           serverEnv: { ...options.serverEnv, ...extra.serverEnv },
           ...(extra.snapshot === undefined ? {} : { snapshot: extra.snapshot }),
+          ...(extra.serverFetch === undefined ? {} : { serverFetch: extra.serverFetch }),
         },
         await directory(),
       ),
@@ -402,7 +408,7 @@ export async function startSystem(options: SystemOptions, copyOf?: string): Prom
     const serverConfig = loadServerConfig({ ...env, ...options.serverEnv });
     const handler = createSessionGatewayHandler(serverConfig, {
       clock,
-      fetch,
+      fetch: options.serverFetch ?? fetch,
       signal: shutdown.signal,
       onLiveLookupFailed: () => {},
       embedder,
